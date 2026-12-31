@@ -98,7 +98,17 @@ public abstract partial class ChunkEntitySystem : EntitySystem
             Root = root,
             Chunk = chunk,
         };
-        AddComp(uid, comp);
+        try
+        {
+            AddComp(uid, comp);
+        }
+        catch when (_net.IsServer)
+        {
+            // We own this new entity even if component startup failed.
+            if (!Deleted(uid))
+                Del(uid);
+            throw;
+        }
 
         return (uid, comp);
     }
@@ -207,6 +217,13 @@ public abstract partial class ChunkEntitySystem : EntitySystem
 
     private void OnChunkShutdown(Entity<ChunkEntityComponent> ent, ref ComponentShutdown args)
     {
+        // A rejected server registration has no chunk to unregister.
+        if (_net.IsServer && _metaQuery.TryGetComponent(ent.Owner, out var meta) &&
+            (meta.Flags & MetaDataFlags.ChunkEntity) == 0)
+        {
+            return;
+        }
+
         RemoveChunk(ent);
     }
 
@@ -404,6 +421,13 @@ public abstract partial class ChunkEntitySystem : EntitySystem
                 // chunk's deletion has been processed. Clear the stale slot so the
                 // incoming authoritative chunk state can own it.
                 RemoveChunk(oldChunk);
+            }
+            else if (_net.IsServer)
+            {
+                // AddComponent has already inserted this component before its startup event.
+                // Remove only the failed component; the entity may be owned by the caller.
+                RemComp(uid, comp);
+                throw new InvalidOperationException($"Duplicate chunk entity for root {ToPrettyString(comp.Root)} and chunk {comp.Chunk}.");
             }
             else
             {

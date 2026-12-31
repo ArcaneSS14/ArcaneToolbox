@@ -34,6 +34,7 @@ internal sealed partial class PvsSystem
     private readonly Dictionary<EntityUid, HashSet<PvsChunkLocation>> _chunkSets = new();
 
     private List<Entity<MapGridComponent>> _grids = new();
+    private readonly List<PvsChunkLocation> _orderedGridChunks = new();
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static Vector2i GetChunkIndices(Vector2 coordinates) => (coordinates / ChunkSize).Floored();
@@ -120,48 +121,67 @@ internal sealed partial class PvsSystem
 
         var mapChunkEnumerator = new ChunkIndicesEnumerator(viewPos, range, ChunkSize);
         while (mapChunkEnumerator.MoveNext(out var chunkIndices))
-        {
-            var loc = new PvsChunkLocation(map, chunkIndices.Value);
-            if (!_chunks.TryGetValue(loc, out var chunk))
-                continue;
-
-            chunks.Add(chunk);
-            if (chunk.UpdateQueued)
-                continue;
-
-            chunk.UpdateQueued = true;
-            if (chunk.Dirty)
-                _dirtyChunks.Add(chunk);
-            else
-                _cleanChunks.Add(chunk);
-        }
+            AddVisibleChunk(new PvsChunkLocation(map, chunkIndices.Value), chunks);
 
         _grids.Clear();
         var rangeVec = new Vector2(range, range);
         var box = new Box2(viewPos - rangeVec, viewPos + rangeVec);
         _maps.FindGridsIntersecting(map, box, ref _grids, approx: true, includeMap: false);
 
+        var chunksPerSide = 2f * range / ChunkSize;
+        var viewChunkEstimate = chunksPerSide * chunksPerSide;
         foreach (var (grid, _) in _grids)
         {
+            if (!_chunkSets.TryGetValue(grid, out var gridChunks) || gridChunks.Count == 0)
+                continue;
+
             var localPos = Vector2.Transform(viewPos, _transform.GetInvWorldMatrix(grid));
+            if (gridChunks.Count < viewChunkEstimate)
+            {
+                var min = GetChunkIndices(localPos - rangeVec);
+                var max = GetChunkIndices(localPos + rangeVec);
+                _orderedGridChunks.Clear();
+                foreach (var location in gridChunks)
+                {
+                    if (location.Indices.X >= min.X && location.Indices.X <= max.X &&
+                        location.Indices.Y >= min.Y && location.Indices.Y <= max.Y)
+                    {
+                        _orderedGridChunks.Add(location);
+                    }
+                }
+
+                // Preserve the usual order so distance ties do not change which chunks fit in the send budget.
+                _orderedGridChunks.Sort(static (a, b) =>
+                {
+                    var x = a.Indices.X.CompareTo(b.Indices.X);
+                    return x != 0 ? x : a.Indices.Y.CompareTo(b.Indices.Y);
+                });
+                foreach (var location in _orderedGridChunks)
+                    AddVisibleChunk(location, chunks);
+
+                continue;
+            }
+
             var gridChunkEnumerator = new ChunkIndicesEnumerator(localPos, range, ChunkSize);
             while (gridChunkEnumerator.MoveNext(out var gridChunkIndices))
-            {
-                var loc = new PvsChunkLocation(grid, gridChunkIndices.Value);
-                if (!_chunks.TryGetValue(loc, out var chunk))
-                    continue;
-
-                chunks.Add(chunk);
-                if (chunk.UpdateQueued)
-                    continue;
-
-                chunk.UpdateQueued = true;
-                if (chunk.Dirty)
-                    _dirtyChunks.Add(chunk);
-                else
-                    _cleanChunks.Add(chunk);
-            }
+                AddVisibleChunk(new PvsChunkLocation(grid, gridChunkIndices.Value), chunks);
         }
+    }
+
+    private void AddVisibleChunk(PvsChunkLocation location, HashSet<PvsChunk> chunks)
+    {
+        if (!_chunks.TryGetValue(location, out var chunk))
+            return;
+
+        chunks.Add(chunk);
+        if (chunk.UpdateQueued)
+            return;
+
+        chunk.UpdateQueued = true;
+        if (chunk.Dirty)
+            _dirtyChunks.Add(chunk);
+        else
+            _cleanChunks.Add(chunk);
     }
 
     /// <summary>

@@ -2,6 +2,7 @@ using System.Numerics;
 using NUnit.Framework;
 using Robust.Shared.GameObjects;
 using Robust.Shared.Map;
+using Robust.Shared.Map.Components;
 using Robust.Shared.Physics;
 using Robust.Shared.Physics.Collision.Shapes;
 using Robust.Shared.Physics.Components;
@@ -15,6 +16,34 @@ namespace Robust.UnitTesting.Shared.Physics;
 internal sealed class Fixtures_Test
 {
     private const string FixtureId = "fix1";
+
+    [Test]
+    public void BodilessMovedGridDoesNotBlockOtherContacts()
+    {
+        var sim = RobustServerSimulation.NewSimulation().InitializeInstance();
+        var entities = sim.Resolve<IEntityManager>();
+        var physics = entities.System<SharedPhysicsSystem>();
+        var broadphase = entities.System<SharedBroadphaseSystem>();
+        var mapGrid = sim.CreateMap().Uid;
+        entities.EnsureComponent<MapGridComponent>(mapGrid);
+        Assert.That(entities.HasComponent<PhysicsComponent>(mapGrid), Is.False);
+
+        var map = sim.CreateMap().MapId;
+        var a = CreatePhysicsEntity(sim, map, BodyType.Dynamic);
+        var b = CreatePhysicsEntity(sim, map);
+        physics.MovedGrids.Add(mapGrid);
+        broadphase.FindNewContacts();
+        Assert.Multiple(() =>
+        {
+            Assert.That(entities.GetComponent<PhysicsComponent>(a).ContactCount, Is.EqualTo(1));
+            Assert.That(entities.GetComponent<PhysicsComponent>(b).ContactCount, Is.EqualTo(1));
+            Assert.That(physics.MovedGrids, Does.Not.Contain(mapGrid));
+        });
+
+        physics.MovedGrids.Add(mapGrid);
+        broadphase.FindNewContacts();
+        Assert.That(physics.MovedGrids, Does.Not.Contain(mapGrid), "An empty proxy buffer must not leave the grid queued.");
+    }
 
     [Test]
     public void SetDensity()
@@ -40,6 +69,33 @@ internal sealed class Fixtures_Test
         Assert.That(body.Mass, Is.EqualTo(10f));
 
         mapSystem.DeleteMap(map);
+    }
+
+    [Test]
+    public void OverlappingChildProxiesCreateOneFixtureContact()
+    {
+        var sim = RobustServerSimulation.NewSimulation().InitializeInstance();
+        var entities = sim.Resolve<IEntityManager>();
+        var map = sim.CreateMap().MapId;
+        var boxEntity = CreatePhysicsEntity(sim, map, BodyType.Dynamic);
+        var box = entities.GetComponent<FixturesComponent>(boxEntity).Fixtures[FixtureId];
+        var chainEntity = entities.Spawn(null, new MapCoordinates(Vector2.Zero, map));
+        var body = entities.AddComponent<PhysicsComponent>(chainEntity);
+        var shape = new ChainShape();
+        shape.CreateChain(new[] { new Vector2(-2, 0), Vector2.Zero, new Vector2(2, 0), new Vector2(4, 0) },
+            new Vector2(-4, 0), new Vector2(6, 0));
+        var chain = new Fixture(shape, 1, 1, true);
+        entities.System<FixtureSystem>().CreateFixture(chainEntity, FixtureId, chain, body: body);
+        entities.System<SharedPhysicsSystem>().SetCanCollide(chainEntity, true, body: body);
+        Assert.That(chain.Proxies.Count(p => p.AABB.Intersects(box.Proxies[0].AABB)), Is.GreaterThan(1));
+
+        entities.System<SharedBroadphaseSystem>().FindNewContacts();
+        Assert.Multiple(() =>
+        {
+            Assert.That(box.Contacts, Has.Count.EqualTo(1));
+            Assert.That(chain.Contacts, Has.Count.EqualTo(1));
+            Assert.That(box.Contacts[chain], Is.SameAs(chain.Contacts[box]));
+        });
     }
 
     [Test]

@@ -55,7 +55,7 @@ namespace Robust.Server.ViewVariables
             if (e.NewStatus != SessionStatus.Disconnected)
                 return;
 
-            if (!_users.TryGetValue(e.Session.UserId, out var vvSessions))
+            if (!_users.Remove(e.Session.UserId, out var vvSessions))
                 return;
 
             foreach (var id in vvSessions)
@@ -266,12 +266,16 @@ namespace Robust.Server.ViewVariables
 
         private void _closeSession(uint sessionId, bool sendMsg)
         {
-            if (!_sessions.TryGetValue(sessionId, out var session))
-            {
+            if (!_sessions.Remove(sessionId, out var session))
                 return;
+
+            if (_users.TryGetValue(session.PlayerUser, out var userSessions))
+            {
+                userSessions.Remove(sessionId);
+                if (userSessions.Count == 0)
+                    _users.Remove(session.PlayerUser);
             }
 
-            _sessions.Remove(sessionId);
             if (!sendMsg || !_playerManager.TryGetSessionById(session.PlayerUser, out var player) ||
                 player.Status == SessionStatus.Disconnected)
             {

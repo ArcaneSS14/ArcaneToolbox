@@ -37,6 +37,7 @@ internal sealed partial class ServerNetConfigurationManager : NetConfigurationMa
     private void PeerDisconnected(object? sender, NetDisconnectedArgs e)
     {
         _replicatedCVars.Remove(e.Channel);
+        DropPendingChanges(e.Channel);
     }
 
     /// <inheritdoc />
@@ -108,6 +109,7 @@ internal sealed partial class ServerNetConfigurationManager : NetConfigurationMa
 
         using var _ = Lock.ReadGuard();
 
+        var mismatched = 0;
         foreach (var (name, value) in networkedVars)
         {
             if (!_configVars.TryGetValue(name, out var cVar))
@@ -124,6 +126,12 @@ internal sealed partial class ServerNetConfigurationManager : NetConfigurationMa
 
             if ((cVar.Flags & CVar.REPLICATED) != 0)
             {
+                if (value.GetType() != cVar.Type)
+                {
+                    mismatched++;
+                    continue;
+                }
+
                 clientCVars[name] = value;
                 Sawmill.Debug($"name={name}, val={value}");
             }
@@ -132,5 +140,8 @@ internal sealed partial class ServerNetConfigurationManager : NetConfigurationMa
                 Sawmill.Warning($"{msgChannel} tried to replicate an un-replicated CVar '{name}.'");
             }
         }
+
+        if (mismatched != 0)
+            Sawmill.Warning($"{msgChannel} sent {mismatched} replicated CVars with the wrong type.");
     }
 }

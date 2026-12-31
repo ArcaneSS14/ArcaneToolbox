@@ -62,12 +62,15 @@ namespace Robust.Server.ServerStatus
                 return false;
             }
 
-            var auth = context.RequestHeaders["WatchdogToken"];
+            if (!context.RequestHeaders.TryGetValue("WatchdogToken", out var auth))
+            {
+                await context.RespondAsync("Expected WatchdogToken header", HttpStatusCode.BadRequest);
+                return true;
+            }
 
             if (auth != _watchdogToken)
             {
-                // Holy shit nobody read these logs please.
-                _sawmill.Verbose(@"Failed auth: ""{0}"" vs ""{1}""", auth, _watchdogToken);
+                _sawmill.Verbose("Rejected watchdog update with invalid authentication.");
                 await context.RespondErrorAsync(HttpStatusCode.Unauthorized);
                 return true;
             }
@@ -143,10 +146,7 @@ namespace Robust.Server.ServerStatus
 
             if (auth != _watchdogToken)
             {
-                _sawmill.Verbose(
-                    "received POST /shutdown with invalid authentication token. Ignoring {0}, {1}",
-                    auth,
-                    _watchdogToken);
+                _sawmill.Verbose("Rejected watchdog shutdown with invalid authentication.");
                 await context.RespondErrorAsync(HttpStatusCode.Unauthorized);
                 return true;
             }
@@ -205,6 +205,10 @@ namespace Robust.Server.ServerStatus
             catch (HttpRequestException e)
             {
                 _sawmill.Error("Failed to send ping to watchdog:\n{0}", e);
+            }
+            catch (OperationCanceledException)
+            {
+                _sawmill.Warning("Watchdog ping timed out.");
             }
         }
 

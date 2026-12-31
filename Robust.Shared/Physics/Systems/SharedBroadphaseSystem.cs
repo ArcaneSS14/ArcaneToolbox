@@ -105,20 +105,27 @@ namespace Robust.Shared.Physics.Systems
             // This is so that if we're on a broadphase that's moving (e.g. a grid) we need to make sure anything
             // we move over is getting checked for collisions, and putting it on the movebuffer is the easiest way to do so.
             var moveBuffer = _physicsSystem.MoveBuffer;
+            var invalidMovedGrids = new RemQueue<EntityUid>();
             _gridMoveBuffer.Clear();
             _gridSundriesMoveBuffer.Clear();
 
             foreach (var gridUid in movedGrids)
             {
-                var grid = _gridQuery.GetComponent(gridUid);
-                var xform = _xformQuery.GetComponent(gridUid);
+                if (!_gridQuery.TryGetComponent(gridUid, out var grid) ||
+                    !_xformQuery.TryGetComponent(gridUid, out var xform) ||
+                    !_physicsQuery.TryGetComponent(gridUid, out var body) ||
+                    !_fixturesQuery.HasComp(gridUid))
+                {
+                    invalidMovedGrids.Add(gridUid);
+                    continue;
+                }
 
                 // Moved to nullspace?
                 if (!_broadphaseQuery.TryComp(xform.MapUid, out var mapBroadphase))
                     continue;
 
                 var worldAABB = _transform.GetWorldMatrix(xform).TransformBox(grid.LocalAABB);
-                var enlargedAABB = worldAABB.Enlarged(GetBroadphaseExpand(_physicsQuery.GetComponent(gridUid), _frameTime));
+                var enlargedAABB = worldAABB.Enlarged(GetBroadphaseExpand(body, _frameTime));
                 var state = (moveBuffer, _gridMoveBuffer);
 
                 QueryMapBroadphase(mapBroadphase.DynamicTree, ref state, enlargedAABB);
@@ -128,6 +135,10 @@ namespace Robust.Shared.Physics.Systems
                 QueryMapSundries(mapBroadphase.SundriesTree, ref sundriesState, enlargedAABB);
                 QueryMapSundries(mapBroadphase.StaticSundriesTree, ref sundriesState, enlargedAABB);
             }
+
+            // A map can own a grid without a body. Do not retry its contacts each substep.
+            foreach (var uid in invalidMovedGrids)
+                movedGrids.Remove(uid);
 
             foreach (var proxy in _gridMoveBuffer)
             {
@@ -245,7 +256,9 @@ namespace Robust.Shared.Physics.Systems
                     contactFlags |= ContactFlags.Grid;
                 }
 
-                _physicsSystem.AddPair(proxyA.FixtureId, proxyB.FixtureId, proxyA, proxyB, flags: contactFlags);
+                // Multiple child proxies can queue the same fixture pair before any contacts are created.
+                if (!proxyA.Fixture.Contacts.ContainsKey(proxyB.Fixture))
+                    _physicsSystem.AddPair(proxyA.FixtureId, proxyB.FixtureId, proxyA, proxyB, flags: contactFlags);
             }
 
             moveBuffer.Clear();
@@ -301,7 +314,9 @@ namespace Robust.Shared.Physics.Systems
                             EntityQuery<TransformComponent> xformQuery) tuple) =>
                     {
                         if (tuple.gridA.Owner == gridBUid ||
-                        !tuple.xformQuery.TryGetComponent(gridBUid, out var collidingXform))
+                            !tuple.xformQuery.TryGetComponent(gridBUid, out var collidingXform) ||
+                            !tuple.physicsQuery.TryGetComponent(gridBUid, out var physicsB) ||
+                            !tuple.fixturesQuery.TryGetComponent(gridBUid, out var fixturesB))
                         {
                             return true;
                         }
@@ -323,8 +338,6 @@ namespace Robust.Shared.Physics.Systems
                         // TODO: AddPair has a nasty check in there that's O(n) but that's also a general physics problem.
                         var gridAChunks = tuple._map.GetLocalMapChunks(tuple.gridA.Owner, tuple.gridA, intersectionAabbInGridA);
                         var physicsA = tuple.gridA.Comp3;
-                        var physicsB = tuple.physicsQuery.GetComponent(gridBUid);
-                        var fixturesB = tuple.fixturesQuery.Comp(gridBUid);
 
                         // Only care about chunks on other grid overlapping us.
                         while (gridAChunks.MoveNext(out var curChunkA))

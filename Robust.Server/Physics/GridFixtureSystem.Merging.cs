@@ -68,6 +68,7 @@ public sealed partial class GridFixtureSystem
         _maps.SetTiles(gridAUid, gridA, tiles);
 
         var rotationDiff = matrix.Rotation();
+        var anchorSnapshot = new List<EntityUid>();
 
         foreach (var tileRef in _maps.GetAllTiles(gridBUid, gridB))
         {
@@ -87,19 +88,8 @@ public sealed partial class GridFixtureSystem
             var offsetTile = Vector2.Transform(new Vector2(tileRef.GridIndices.X, tileRef.GridIndices.Y) + gridA.TileSizeHalfVector, matrix);
             var tileIndex = offsetTile.Floored();
 
-            for (var j = snapgrid.Count - 1; j >= 0; j--)
-            {
-                var ent = snapgrid[j];
-                var xform = _xformQuery.GetComponent(ent);
-                _xformSystem.ReAnchor(ent, xform,
-                    gridB, gridA,
-                    tileRef.GridIndices, tileIndex,
-                    gridBUid, gridAUid,
-                    xformB, xformA,
-                    rotationDiff);
-
-                DebugTools.Assert(xform.ParentUid == gridAUid);
-            }
+            ReAnchorTile(snapgrid, anchorSnapshot, (gridBUid, gridB, xformB),
+                (gridAUid, gridA, xformA), tileRef.GridIndices, tileIndex, rotationDiff);
 
             DebugTools.Assert(snapgrid.Count == 0);
         }

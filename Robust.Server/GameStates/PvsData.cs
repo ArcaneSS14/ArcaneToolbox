@@ -111,6 +111,11 @@ internal sealed class PvsSession(ICommonSession session, ResizableMemoryRegion<P
     public GameTick LastReceivedAck;
 
     /// <summary>
+    /// Most recent acknowledgement actually received from the client, excluding optimistic reliable sends.
+    /// </summary>
+    public GameTick LastClientAck;
+
+    /// <summary>
     /// Start tick for the time window of data that has to be sent to this player.
     /// </summary>
     public GameTick FromTick;

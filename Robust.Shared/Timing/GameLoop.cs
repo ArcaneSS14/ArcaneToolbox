@@ -149,12 +149,14 @@ namespace Robust.Shared.Timing
 
             while (Running)
             {
-                var profFrameStart = _prof.WriteValue(ProfTextStartFrame, ProfData.Int64(_timing.CurFrame));
-                var profFrameGroupStart = _prof.WriteGroupStart();
-                var profFrameSw = ProfSampler.StartNew();
-                var profFrameGcGen0 = GC.CollectionCount(0);
-                var profFrameGcGen1 = GC.CollectionCount(1);
-                var profFrameGcGen2 = GC.CollectionCount(2);
+                // A frame begun with recording off cannot produce a complete profiling index.
+                var profileFrame = _prof.IsEnabled;
+                var profFrameStart = profileFrame ? _prof.WriteValue(ProfTextStartFrame, ProfData.Int64(_timing.CurFrame)) : 0;
+                var profFrameGroupStart = profileFrame ? _prof.WriteGroupStart() : 0;
+                var profFrameSw = profileFrame ? ProfSampler.StartNew() : default;
+                var profFrameGcGen0 = profileFrame ? GC.CollectionCount(0) : 0;
+                var profFrameGcGen1 = profileFrame ? GC.CollectionCount(1) : 0;
+                var profFrameGcGen2 = profileFrame ? GC.CollectionCount(2) : 0;
 
                 _timing.StartFrame();
 
@@ -322,20 +324,30 @@ namespace Robust.Shared.Timing
                 }
 #endif
 
+                var recordFrame = profileFrame && _prof.IsEnabled;
+                // Tracy needs absolute GC counts even if the built-in profiler is disabled.
+                if (recordFrame || _prof.IsTracyEnabled)
                 {
                     using var gc = _prof.Group("GC Overview");
 
                     var gcGen0 = GC.CollectionCount(0);
                     var gcGen1 = GC.CollectionCount(1);
                     var gcGen2 = GC.CollectionCount(2);
-                    _prof.WriteValue("Gen 0 Count", ProfData.Int32(gcGen0 - profFrameGcGen0));
-                    _prof.WriteValue("Gen 1 Count", ProfData.Int32(gcGen1 - profFrameGcGen1));
-                    _prof.WriteValue("Gen 2 Count", ProfData.Int32(gcGen2 - profFrameGcGen2));
+                    if (recordFrame)
+                    {
+                        _prof.WriteValue("Gen 0 Count", ProfData.Int32(gcGen0 - profFrameGcGen0));
+                        _prof.WriteValue("Gen 1 Count", ProfData.Int32(gcGen1 - profFrameGcGen1));
+                        _prof.WriteValue("Gen 2 Count", ProfData.Int32(gcGen2 - profFrameGcGen2));
+                    }
+
                     _prof.EmitMemoryPlots(gcGen0, gcGen1, gcGen2);
                 }
 
-                _prof.WriteGroupEnd(profFrameGroupStart, "Frame", profFrameSw);
-                _prof.MarkIndex(profFrameStart, ProfIndexType.Frame);
+                if (recordFrame)
+                {
+                    _prof.WriteGroupEnd(profFrameGroupStart, "Frame", profFrameSw);
+                    _prof.MarkIndex(profFrameStart, ProfIndexType.Frame);
+                }
 
                 GameLoopEventSource.Log.SleepStart();
 

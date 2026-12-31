@@ -22,12 +22,17 @@ internal sealed partial class PvsSystem
     /// </summary>
     internal void OnClientAck(ICommonSession session, GameTick ackedTick)
     {
-        DebugTools.Assert(ackedTick < _gameTiming.CurTick);
+        if (ackedTick >= _gameTiming.CurTick)
+            return;
+
         if (!PlayerData.TryGetValue(session, out var sessionData))
             return;
 
         lock (PendingAcks)
         {
+            if (ackedTick > sessionData.LastClientAck)
+                sessionData.LastClientAck = ackedTick;
+
             if (ackedTick <= sessionData.LastReceivedAck)
                 return;
 
@@ -118,15 +123,17 @@ internal sealed partial class PvsSystem
         {
             var (overflowTick, overflowEnts) = session.Overflow.Value;
             session.Overflow = null;
-            ackedEnts = overflowEnts;
-
-            // Even though the acked tick might be newer, we have no guarantee that the client received the cached tick,
-            // so discard it unless they happen to be equal.
-            if (overflowTick != ackedTick)
+            if (overflowTick == ackedTick)
             {
-                _entDataListPool.Return(overflowEnts);
+                ackedEnts = overflowEnts;
+            }
+            else
+            {
+                // A stale overflow entry does not replace the exact match in sent history.
                 DebugTools.Assert(!session.PreviouslySent.Values.Contains(overflowEnts));
-                return;
+                _entDataListPool.Return(overflowEnts);
+                if (!session.PreviouslySent.TryGetValue(ackedTick, out ackedEnts))
+                    return;
             }
         }
         else if (!session.PreviouslySent.TryGetValue(ackedTick, out ackedEnts))

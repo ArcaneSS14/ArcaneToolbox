@@ -4,6 +4,8 @@ using Robust.Shared.GameObjects;
 using Robust.Shared.Log;
 using Robust.Shared.Prototypes;
 using Robust.Shared.Serialization.Manager.Attributes;
+using Robust.Shared.Serialization.Markdown.Value;
+using Robust.Shared.Serialization.TypeSerializers.Implementations.Generic;
 using Robust.Shared.Utility;
 using Robust.UnitTesting;
 using Robust.UnitTesting.Server;
@@ -36,6 +38,21 @@ internal sealed partial class PrototypeValidateTest
   id: PrototypeValidateTestInherited
   parent: PrototypeValidateTestValid
 """;
+
+    [Test]
+    public void ValidationUsesTheCallingWorld()
+    {
+        const string id = "PrototypeValidateTestWorldLocal";
+        var hasMapping = RobustServerSimulation.NewSimulation()
+            .RegisterPrototypes(prototypes => prototypes.LoadString($"- type: entity\n  id: {id}\n  abstract: true"))
+            .InitializeInstance();
+        var empty = RobustServerSimulation.NewSimulation().InitializeInstance();
+        var node = new ValueDataNode(id);
+
+        Assert.That(ProtoIdSerializer<EntityPrototype>.Validate(hasMapping.Collection, node).Valid, Is.True);
+        Assert.That(ProtoIdSerializer<EntityPrototype>.Validate(empty.Collection, node).Valid, Is.False);
+        Assert.That(ProtoIdSerializer<EntityPrototype>.Validate(hasMapping.Collection, node).Valid, Is.True);
+    }
 
     /// <summary>
     /// Makes sure prototype validation actually does its job like if required datafields aren't being set.

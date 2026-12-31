@@ -33,6 +33,9 @@ public sealed partial class ProfManager
 
     public ProfBuffer Buffer;
 
+    // Index zero is valid; a disabled guard must not produce an end record if profiling is enabled later.
+    private const long DisabledGroupStart = -1;
+
     private ISawmill? _sawmill = default!;
 
     internal void Initialize()
@@ -154,10 +157,12 @@ public sealed partial class ProfManager
     /// Write the start of a new log group.
     /// </summary>
     /// <returns>The absolute position of the written log entry.</returns>
-    public long WriteGroupStart()
+    public long WriteGroupStart() => WriteGroupStart(0);
+
+    private long WriteGroupStart(long disabledIndex)
     {
         if (!IsEnabled)
-            return 0;
+            return disabledIndex;
 
         var idx = Buffer.LogWriteOffset;
         ref var cmd = ref WriteCmd();
@@ -213,7 +218,7 @@ public sealed partial class ProfManager
         [CallerFilePath] string? filePath = null,
         [CallerMemberName] string? memberName = null)
     {
-        var start = WriteGroupStart();
+        var start = WriteGroupStart(DisabledGroupStart);
         return new GroupGuard(this, start, name, color ?? Color.Black, lineNumber, filePath, memberName);
     }
 
@@ -222,7 +227,7 @@ public sealed partial class ProfManager
     /// </summary>
     internal FrameGuard Frame(string name)
     {
-        var start = WriteGroupStart();
+        var start = WriteGroupStart(DisabledGroupStart);
         return new FrameGuard(this, start, name);
     }
 
@@ -288,7 +293,7 @@ public sealed partial class ProfManager
             _mgr = mgr;
             _startIndex = startIndex;
             _groupName = groupName;
-            _sampler = ProfSampler.StartNew();
+            _sampler = startIndex != DisabledGroupStart ? ProfSampler.StartNew() : default;
             if (_mgr.IsTracyEnabled)
                 TracyZone = BeginTracyZone(groupName, lineNumber, color, filePath, memberName);
         }
@@ -305,9 +310,10 @@ public sealed partial class ProfManager
 
         public void Dispose()
         {
-            _mgr.WriteGroupEnd(_startIndex, _groupName, _sampler);
-            if (_mgr.IsTracyEnabled)
-                TracyZone?.Dispose();
+            if (_startIndex != DisabledGroupStart && _mgr.IsEnabled)
+                _mgr.WriteGroupEnd(_startIndex, _groupName, _sampler);
+
+            TracyZone?.Dispose();
         }
     }
 
@@ -323,12 +329,14 @@ public sealed partial class ProfManager
             _mgr = mgr;
             _startIndex = startIndex;
             _groupName = groupName;
-            _sampler = ProfSampler.StartNew();
+            _sampler = startIndex != DisabledGroupStart ? ProfSampler.StartNew() : default;
         }
 
         public void Dispose()
         {
-            _mgr.WriteGroupEnd(_startIndex, _groupName, _sampler);
+            if (_startIndex != DisabledGroupStart && _mgr.IsEnabled)
+                _mgr.WriteGroupEnd(_startIndex, _groupName, _sampler);
+
             if (_mgr.IsTracyEnabled)
                 EmitFrameMark();
         }
@@ -350,16 +358,17 @@ public sealed partial class ProfManager
         {
             _mgr = mgr;
             _text = text;
-            _sampler = ProfSampler.StartNew();
+            _sampler = mgr.IsEnabled ? ProfSampler.StartNew() : default;
             if (_mgr.IsTracyEnabled)
                 _tracyZone = BeginTracyZone(_text, lineNumber, Color.Black, filePath, memberName);
         }
 
         public void Dispose()
         {
-            _mgr.WriteValue(_text, _sampler);
-            if (_mgr.IsTracyEnabled)
-                _tracyZone?.Dispose();
+            if (_sampler.Stopwatch.IsRunning && _mgr.IsEnabled)
+                _mgr.WriteValue(_text, _sampler);
+
+            _tracyZone?.Dispose();
         }
     }
 }

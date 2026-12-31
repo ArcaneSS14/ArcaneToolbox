@@ -89,6 +89,11 @@ namespace Robust.Shared.Configuration
             NetManager.RegisterNetMessage<MsgConVars>(HandleNetVarMessage);
         }
 
+        protected void DropPendingChanges(INetChannel channel)
+        {
+            _netVarsMessages.RemoveAll(msg => msg.MsgChannel == channel);
+        }
+
         protected virtual void HandleNetVarMessage(MsgConVars message)
         {
             _netVarsMessages.Add(message);
