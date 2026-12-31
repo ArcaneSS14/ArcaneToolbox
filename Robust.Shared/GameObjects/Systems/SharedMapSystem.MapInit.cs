@@ -66,11 +66,9 @@ public abstract partial class SharedMapSystem
             if(!_metaQuery.TryComp(uid, out var meta))
                 continue;
 
-            if (meta.EntityLifeStage == EntityLifeStage.MapInitialized)
-                continue;
-
             toInitialize.AddRange(Transform(uid)._children);
-            EntityManager.RunMapInit(uid, meta);
+            if (meta.EntityLifeStage != EntityLifeStage.MapInitialized)
+                EntityManager.RunMapInit(uid, meta);
         }
     }
 }

@@ -125,9 +125,11 @@ namespace Robust.Server.ServerStatus
             if (context.RequestHeaders.ContainsKey("Content-Type")
                 && context.RequestHeaders["Content-Type"] != "application/octet-stream")
             {
+                context.KeepAlive = false;
                 await context.RespondAsync(
                     "Must specify application/octet-stream Content-Type",
                     HttpStatusCode.BadRequest);
+                return true;
             }
 
             if (!string.IsNullOrEmpty(_cfg.GetCVar(CVars.BuildManifestUrl)))
@@ -207,6 +209,11 @@ namespace Robust.Server.ServerStatus
             // Do not allow out-of-bounds files or duplicate requests.
 
             var buf = pool.AsMemory(0, (int)buffer.Position);
+            if (buf.Length % sizeof(int) != 0)
+            {
+                await context.RespondAsync("Invalid request body length", HttpStatusCode.BadRequest);
+                return true;
+            }
 
             var manifestLength = aczInfo.ManifestEntries.Length;
             var bits = new BitArray(manifestLength);

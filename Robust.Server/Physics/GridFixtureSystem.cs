@@ -5,9 +5,11 @@ using System.Linq;
 using System.Numerics;
 using Robust.Server.Console;
 using Robust.Server.Physics.Components;
+using Robust.Server.Player;
 using Robust.Shared;
 using Robust.Shared.Collections;
 using Robust.Shared.Configuration;
+using Robust.Shared.Enums;
 using Robust.Shared.GameObjects;
 using Robust.Shared.IoC;
 using Robust.Shared.Log;
@@ -31,6 +33,7 @@ namespace Robust.Server.Physics
         [Dependency] private IConGroupController _conGroup = default!;
         [Dependency] private EntityLookupSystem _lookup = default!;
         [Dependency] private SharedMapSystem _maps = default!;
+        [Dependency] private IPlayerManager _playerManager = default!;
         [Dependency] private SharedPhysicsSystem _physics = default!;
         [Dependency] private SharedTransformSystem _xformSystem = default!;
         [Dependency] private EntityQuery<MapGridComponent> _gridQuery = default!;
@@ -69,6 +72,7 @@ namespace Robust.Server.Physics
             SubscribeNetworkEvent<StopGridNodesMessage>(OnDebugStopRequest);
 
             Subs.CVar(_cfg, CVars.GridSplitting, SetSplitAllowed, true);
+            _playerManager.PlayerStatusChanged += OnPlayerStatusChanged;
         }
 
         private void SetSplitAllowed(bool value)
@@ -114,8 +118,15 @@ namespace Robust.Server.Physics
 
         public override void Shutdown()
         {
+            _playerManager.PlayerStatusChanged -= OnPlayerStatusChanged;
             base.Shutdown();
             _subscribedSessions.Clear();
+        }
+
+        private void OnPlayerStatusChanged(object? sender, SessionStatusEventArgs args)
+        {
+            if (args.NewStatus == SessionStatus.Disconnected)
+                RemoveDebugSubscriber(args.Session);
         }
 
         /// <summary>
@@ -256,9 +267,26 @@ namespace Robust.Server.Physics
             }
 
             _isSplitting = true;
+            try
+            {
+                SplitDisconnectedGrids(uid, grid, splitComp, dirtyNodes);
+            }
+            finally
+            {
+                _splitGrids.Clear();
+                _splitGridSizes.Clear();
+                _splitFrontier.Clear();
+                _isSplitting = false;
+            }
+
+            Log.Debug($"Stopped split check for {ToPrettyString(uid)}");
+            SendNodeDebug(uid);
+        }
+
+        private void SplitDisconnectedGrids(EntityUid uid, MapGridComponent grid, GridSplitNodeComponent splitComp,
+            HashSet<ChunkSplitNode> dirtyNodes)
+        {
             Log.Debug($"Started split check for {ToPrettyString(uid)}");
-            _splitFrontier.Clear();
-            _splitGrids.Clear();
 
             while (dirtyNodes.Count > 0)
             {
@@ -300,7 +328,6 @@ namespace Robust.Server.Physics
 
                 // We'll leave the biggest group as the original grid
                 // anything smaller gets split off.
-                _splitGridSizes.Clear();
                 foreach (var sizeGroup in grids)
                 {
                     var tileCount = 0;
@@ -315,6 +342,7 @@ namespace Robust.Server.Physics
                 var mapBody = _bodyQuery.GetComponent(oldGridUid);
                 var oldGridComp = grid;
                 var newGrids = new EntityUid[grids.Count - 1];
+                var anchorSnapshot = new List<EntityUid>();
                 var mapId = oldGridXform.MapID;
 
                 for (var i = 0; i < grids.Count - 1; i++)
@@ -369,18 +397,8 @@ namespace Robust.Server.Physics
                             var snapgrid = node.Group.Chunk.GetSnapGrid((ushort) tile.X, (ushort) tile.Y);
                             if (snapgrid == null || snapgrid.Count == 0) continue;
 
-                            for (var j = snapgrid.Count - 1; j >= 0; j--)
-                            {
-                                var ent = snapgrid[j];
-                                var xform = _xformQuery.GetComponent(ent);
-                                _xformSystem.ReAnchor(ent, xform,
-                                    oldGridComp, gridComp,
-                                    tilePos, tilePos - tileOffset,
-                                    oldGridUid, newGridUid,
-                                    oldGridXform, newGridXform,
-                                    Angle.Zero);
-                                DebugTools.Assert(xform.Anchored);
-                            }
+                            ReAnchorTile(snapgrid, anchorSnapshot, (oldGridUid, oldGridComp, oldGridXform),
+                                (newGridUid, gridComp, newGridXform), tilePos, tilePos - tileOffset, Angle.Zero);
                         }
 
                         // Update lookup ents
@@ -421,12 +439,18 @@ namespace Robust.Server.Physics
                         splitComp.Nodes[node.Group.Chunk.Indices].Nodes.Remove(node);
                     }
 
-                    var eevee = new PostGridSplitEvent(oldGridUid, newGridUid);
-                    RaiseLocalEvent(uid, ref eevee, true);
+                    try
+                    {
+                        var postSplit = new PostGridSplitEvent(oldGridUid, newGridUid);
+                        RaiseLocalEvent(uid, ref postSplit, true);
+                    }
+                    finally
+                    {
+                        // Tile and entity transfers must complete even if a post-split handler throws.
+                        _maps.SetTiles(oldGridUid, oldGrid, oldTileData);
+                        GenerateSplitNodes(newGridUid, newGrid);
+                    }
 
-                    // Set tiles on old grid
-                    _maps.SetTiles(oldGridUid, oldGrid, oldTileData);
-                    GenerateSplitNodes(newGridUid, newGrid);
                     SendNodeDebug(newGridUid);
                 }
 
@@ -450,12 +474,6 @@ namespace Robust.Server.Physics
 
                 Log.Debug($"Split {grids.Count} grids in {sw.Elapsed}");
             }
-
-            _splitGrids.Clear();
-            _splitFrontier.Clear();
-            Log.Debug($"Stopped split check for {ToPrettyString(uid)}");
-            _isSplitting = false;
-            SendNodeDebug(oldGridUid);
         }
 
         private void GenerateSplitNodes(EntityUid gridUid, MapGridComponent grid)
@@ -470,6 +488,27 @@ namespace Robust.Server.Physics
             {
                 var group = CreateNodes(gridUid, grid, chunk);
                 splitComp.Nodes.Add(chunk.Indices, group);
+            }
+        }
+
+        private void ReAnchorTile(
+            List<EntityUid> snapgrid, List<EntityUid> snapshot,
+            Entity<MapGridComponent, TransformComponent> source, Entity<MapGridComponent, TransformComponent> target,
+            Vector2i sourceTile, Vector2i targetTile, Angle rotation)
+        {
+            // ReAnchor raises events that can detach, move or delete other entities on this tile.
+            snapshot.Clear();
+            snapshot.AddRange(snapgrid);
+            for (var i = snapshot.Count - 1; i >= 0; i--)
+            {
+                var uid = snapshot[i];
+                if (!_xformQuery.TryGetComponent(uid, out var xform) || !xform.Anchored ||
+                    xform.ParentUid != source.Owner ||
+                    _maps.TileIndicesFor(source.Owner, source.Comp1, xform.Coordinates) != sourceTile)
+                    continue;
+
+                _xformSystem.ReAnchor(uid, xform, source.Comp1, target.Comp1, sourceTile, targetTile,
+                    source.Owner, target.Owner, source.Comp2, target.Comp2, rotation);
             }
         }
 

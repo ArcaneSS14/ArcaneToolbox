@@ -11,7 +11,6 @@ using Robust.Shared.Map;
 using Robust.Shared.Map.Events;
 using Robust.Shared.Maths;
 using Robust.Shared.Prototypes;
-using Robust.Shared.Utility;
 using Robust.UnitTesting.Server;
 
 namespace Robust.UnitTesting.Server.GameStates;
@@ -81,9 +80,12 @@ public sealed partial class ChunkEntitySystemTest
         var entMan = sim.Resolve<IEntityManager>();
         var chunks = entMan.System<ChunkEntitySystem>();
 
-        chunks.GetOrCreateChunk(root, Vector2i.Zero);
+        var first = chunks.GetOrCreateChunk(root, Vector2i.Zero);
+        var pvs = entMan.System<PvsSystem>();
+        var container = entMan.GetComponent<ChunkContainerComponent>(root);
+        var location = new PvsChunkLocation(root, Vector2i.Zero);
 
-        // There can only be one payload entity per root/chunk pair.
+        // A failed component startup must not replace the original or leave a marker on the caller's entity.
         var second = entMan.Spawn();
         var comp = new ChunkEntityComponent
         {
@@ -91,7 +93,46 @@ public sealed partial class ChunkEntitySystemTest
             Chunk = Vector2i.Zero,
         };
 
-        Assert.Throws<DebugAssertException>(() => entMan.AddComponent(second, comp));
+        Assert.Throws<InvalidOperationException>(() => entMan.AddComponent(second, comp));
+        Assert.That(entMan.Deleted(second), Is.False);
+        Assert.That(entMan.HasComponent<ChunkEntityComponent>(second), Is.False);
+        Assert.That(comp.Deleted, Is.True);
+
+        void AssertOriginalRegistration()
+        {
+            Assert.That(chunks.TryGetChunk(root, Vector2i.Zero, out var original), Is.True);
+            Assert.That(original!.Value.Owner, Is.EqualTo(first.Owner));
+            Assert.That(container.ChunkCount, Is.EqualTo(1));
+            Assert.That(container.ChunkEntities, Is.EquivalentTo(new[] { first.Owner }));
+            Assert.That(GetPvsChunks(pvs)[location].AttachedChunkEntity, Is.EqualTo(first.Owner));
+        }
+
+        AssertOriginalRegistration();
+
+        // Simulate an existing slot that TryGetChunk cannot return. GetOrCreateChunk owns the
+        // new nullspace entity and must delete it when adding its marker fails.
+        var meta = entMan.System<MetaDataSystem>();
+        var entities = entMan.GetEntities().ToHashSet();
+        meta.AddFlag(first.Owner, MetaDataFlags.Detached);
+        try
+        {
+            Assert.Throws<InvalidOperationException>(() => chunks.GetOrCreateChunk(root, Vector2i.Zero));
+            Assert.That(entMan.GetEntities(), Is.EquivalentTo(entities));
+        }
+        finally
+        {
+            meta.RemoveFlag(first.Owner, MetaDataFlags.Detached);
+        }
+
+        AssertOriginalRegistration();
+
+        // Removing the original afterwards must still clean up its slot and PVS attachment.
+        entMan.RemoveComponent<ChunkEntityComponent>(first.Owner);
+        Assert.That(chunks.TryGetChunk(root, Vector2i.Zero, out _), Is.False);
+        Assert.That(container.ChunkCount, Is.Zero);
+        Assert.That(container.ChunkEntities, Is.Empty);
+        if (GetPvsChunks(pvs).TryGetValue(location, out var remaining))
+            Assert.That(remaining.AttachedChunkEntity, Is.Null);
     }
 
     /// <summary>

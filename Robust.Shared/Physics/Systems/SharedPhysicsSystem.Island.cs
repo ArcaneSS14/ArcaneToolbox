@@ -138,6 +138,9 @@ public abstract partial class SharedPhysicsSystem
     private readonly ObjectPool<List<(Joint Original, Joint Joint)>> _islandJointPool =
         new DefaultObjectPool<List<(Joint Original, Joint Joint)>>(new ListPolicy<(Joint Original, Joint Joint)>(), MaxIslands);
 
+    private readonly ObjectPool<List<(Joint Joint, float Error)>> _islandBrokenJointPool =
+        new DefaultObjectPool<List<(Joint Joint, float Error)>>(new ListPolicy<(Joint Joint, float Error)>(), MaxIslands);
+
     internal record struct IslandData(
         int Index,
         bool LoneIsland,
@@ -339,8 +342,7 @@ public abstract partial class SharedPhysicsSystem
             _islandBodyPool.Get(),
             _islandContactPool.Get(),
             _islandJointPool.Get(),
-            // TODO: pool these lists??
-            new List<(Joint Joint, float Error)>());
+            _islandBrokenJointPool.Get());
 
         // Build the relevant islands / graphs for all bodies.
         foreach (var ent in _awakeBodyList)
@@ -534,8 +536,7 @@ public abstract partial class SharedPhysicsSystem
             }
             else
             {
-                // TODO: pool the joint/error lists?
-                var data = new IslandData(islandIndex++, false, bodies, contacts, joints, new List<(Joint Joint, float Error)>())
+                var data = new IslandData(islandIndex++, false, bodies, contacts, joints, _islandBrokenJointPool.Get())
                 {
                     MapUid = mapUid.Value
                 };
@@ -555,6 +556,14 @@ public abstract partial class SharedPhysicsSystem
                 }
 
                 body.IslandIndex[idx] = i;
+            }
+
+            // The lone island owns the body, but not the lists borrowed for this seed.
+            if (idx == loneIsland.Index)
+            {
+                _islandBodyPool.Return(bodies);
+                _islandContactPool.Return(contacts);
+                _islandJointPool.Return(joints);
             }
         }
 
@@ -593,7 +602,7 @@ public abstract partial class SharedPhysicsSystem
         }
 
         _islandJointPool.Return(island.Joints);
-        island.BrokenJoints.Clear();
+        _islandBrokenJointPool.Return(island.BrokenJoints);
     }
 
     protected virtual void Cleanup(float frameTime)

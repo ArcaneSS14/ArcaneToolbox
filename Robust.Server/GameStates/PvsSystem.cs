@@ -264,10 +264,16 @@ internal sealed partial class PvsSystem : EntitySystem
 
         pvsSession.FullStateRequestCooldownEnd = realTime + FullStateRequestCooldown;
 
-        var lastAcked = pvsSession.LastReceivedAck;
+        GameTick lastAcked;
+        GameTick lastClientAck;
+        lock (PendingAcks)
+        {
+            lastAcked = pvsSession.LastReceivedAck;
+            lastClientAck = pvsSession.LastClientAck;
+        }
 
         var sb = new StringBuilder();
-        sb.Append($"Client {session} requested full state on tick {tick}. Last Acked: {lastAcked}. Curtick: {_gameTiming.CurTick}.");
+        sb.Append($"Client {session} requested full state on tick {tick}. Last Acked: {lastAcked}. Last client ACK: {lastClientAck}. Curtick: {_gameTiming.CurTick}.");
 
         if (missingEntity != null)
         {
@@ -485,6 +491,9 @@ internal sealed partial class PvsSystem : EntitySystem
         WaitSendTask();
         WaitLeaveTask();
 
+        // The deletion job writes to the memory of every session, which gets freed below.
+        WaitDeletionTask();
+
         foreach (var session in _disconnected)
         {
             if (PlayerData.Remove(session, out var pvsSession))
@@ -493,6 +502,8 @@ internal sealed partial class PvsSystem : EntitySystem
                 FreeSessionDataMemory(pvsSession);
             }
         }
+
+        _disconnected.Clear();
     }
 
     private WaitHandle? _sendTask;

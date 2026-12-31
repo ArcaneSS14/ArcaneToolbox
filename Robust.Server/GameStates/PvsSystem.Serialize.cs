@@ -38,7 +38,10 @@ internal sealed partial class PvsSystem
             ServerGameStateManager.PvsEventSource.Log.WorkStart(_gameTiming.CurTick.Value, i, guid);
 
             if (i >= 0)
-                SerializeSessionState(_sessions[i]);
+            {
+                var data = _sessions[i];
+                SerializeSessionState(data, ComputeSessionState(data), _serializer);
+            }
             else
                 _replay.Update();
 
@@ -57,20 +60,27 @@ internal sealed partial class PvsSystem
     /// <summary>
     /// Get and serialize a <see cref="GameState"/> for a single session.
     /// </summary>
-    private void SerializeSessionState(PvsSession data)
+    internal void SerializeSessionState(PvsSession data, GameState state, IRobustSerializer serializer)
     {
-        var state = ComputeSessionState(data);
         InterlockedHelper.Min(ref _oldestAck, data.FromTick.Value);
         DebugTools.AssertEqual(data.StateStream, null);
 
-        // PVS benchmarks use dummy sessions.
-        // ReSharper disable once ConditionIsAlwaysTrueOrFalseAccordingToNullableAPIContract
-        if (data.Session.Channel is not DummyChannel)
+        try
         {
-            data.StateStream = data.GetStateBuffer();
-            _serializer.SerializeDirect(data.StateStream, state);
-        }
+            // PVS benchmarks use dummy sessions.
+            // ReSharper disable once ConditionIsAlwaysTrueOrFalseAccordingToNullableAPIContract
+            if (data.Session.Channel is not DummyChannel)
+            {
+                var stream = data.GetStateBuffer();
+                serializer.SerializeDirect(stream, state);
 
-        ClearSessionState(data);
+                // Do not publish a partially serialized state if a component serializer throws.
+                data.StateStream = stream;
+            }
+        }
+        finally
+        {
+            ClearSessionState(data);
+        }
     }
 }

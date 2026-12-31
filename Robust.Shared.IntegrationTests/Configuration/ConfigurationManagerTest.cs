@@ -5,8 +5,10 @@ using Robust.Shared.Configuration;
 using Robust.Shared.IoC;
 using Robust.Shared.Log;
 using Robust.Shared.Network;
+using Robust.Shared.Network.Messages;
 using Robust.Shared.Replays;
 using Robust.Shared.Timing;
+using Robust.UnitTesting.Server;
 
 namespace Robust.Shared.IntegrationTests.Configuration
 {
@@ -135,6 +137,42 @@ namespace Robust.Shared.IntegrationTests.Configuration
 
             Assert.That(value, Is.EqualTo(7));
             Assert.That(mgr.GetCVar<int>("foo.bar"), Is.EqualTo(7));
+        }
+
+        [Test]
+        public void ClientValuesKeepRegisteredTypeAndDoNotSurviveReconnect()
+        {
+            var net = new Mock<INetManager>();
+            ProcessMessage<MsgConVars> receive = null!;
+            net.Setup(n => n.RegisterNetMessage(It.IsAny<ProcessMessage<MsgConVars>?>(), It.IsAny<NetMessageAccept>()))
+                .Callback<ProcessMessage<MsgConVars>?, NetMessageAccept>((handler, _) => receive = handler!);
+            var sim = RobustServerSimulation.NewSimulation().RegisterDependencies(deps =>
+                deps.RegisterInstance<INetManager>(net.Object, overwrite: true)).InitializeInstance();
+            var cfg = sim.Resolve<IServerNetConfigurationManager>();
+            cfg.SetupNetworking();
+            const string name = "test.replication";
+            cfg.RegisterCVar(name, 0, CVar.REPLICATED);
+            var first = Mock.Of<INetChannel>();
+            var other = Mock.Of<INetChannel>();
+            void Connect(INetChannel peer) => net.Raise(n => n.Connected += null, new NetChannelArgs(peer));
+            void Queue(INetChannel peer, object value) =>
+                receive(new MsgConVars { MsgChannel = peer, NetworkedVars = [(name, value)] });
+
+            Connect(first);
+            Connect(other);
+            Queue(first, 7);
+            cfg.FlushMessages();
+            Queue(first, "different type");
+            cfg.FlushMessages();
+            Assert.That(cfg.GetClientCVar<int>(first, name), Is.EqualTo(7));
+
+            Queue(first, 11);
+            Queue(other, 13);
+            net.Raise(n => n.Disconnect += null, new NetDisconnectedArgs(first, "test"));
+            Connect(first);
+            cfg.FlushMessages();
+            Assert.That(cfg.GetClientCVar<int>(first, name), Is.Zero);
+            Assert.That(cfg.GetClientCVar<int>(other, name), Is.EqualTo(13));
         }
 
         private IConfigurationManager MakeCfg()

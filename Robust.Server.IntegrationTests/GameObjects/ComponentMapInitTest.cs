@@ -41,6 +41,26 @@ internal sealed partial class ComponentMapInitTest
         mapSystem.DeleteMap(mapId);
     }
 
+    [Test]
+    public void MapInitReachesChildrenOfAnInitializedParent()
+    {
+        var sim = RobustServerSimulation.NewSimulation().InitializeInstance();
+        var entities = sim.Resolve<IEntityManager>();
+        var maps = entities.System<SharedMapSystem>();
+        var map = maps.CreateMap(out var mapId, runMapInit: false);
+        var parent = entities.SpawnAttachedTo(null, new EntityCoordinates(map, Vector2.Zero));
+        entities.RunMapInit(parent, entities.GetComponent<MetaDataComponent>(parent));
+        var child = entities.SpawnAttachedTo(null, new EntityCoordinates(parent, Vector2.Zero));
+        var childMeta = entities.GetComponent<MetaDataComponent>(child);
+        Assert.That(entities.GetComponent<TransformComponent>(child).ParentUid, Is.EqualTo(parent));
+        Assert.That(childMeta.EntityLifeStage, Is.EqualTo(EntityLifeStage.Initialized));
+
+        maps.InitializeMap(mapId);
+
+        Assert.That(childMeta.EntityLifeStage, Is.EqualTo(EntityLifeStage.MapInitialized));
+        maps.DeleteMap(mapId);
+    }
+
     [Reflect(false)]
     private sealed class MapInitTestSystem : EntitySystem
     {

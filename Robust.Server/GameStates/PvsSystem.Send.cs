@@ -29,7 +29,7 @@ internal sealed partial class PvsSystem
         _parallelManager.ProcessNow(_sendJob, _sendJob.Count);
     }
 
-    private void SendSessionState(PvsSession data, ZStdCompressionContext ctx, GameTick sendTick)
+    internal void SendSessionState(PvsSession data, ZStdCompressionContext ctx, GameTick sendTick)
     {
         var stateStream = data.StateStream;
         data.StateStream = null;
@@ -38,14 +38,15 @@ internal sealed partial class PvsSystem
         // ReSharper disable once ConditionIsAlwaysTrueOrFalseAccordingToNullableAPIContract
         if (data.Session.Channel is not DummyChannel)
         {
-            if (!data.Session.Channel.IsConnected)
+            if (stateStream == null || !data.Session.Channel.IsConnected)
                 return;
 
-            DebugTools.AssertNotEqual(stateStream, null);
             var msg = new MsgState
             {
                 StateStream = stateStream,
                 ForceSendReliably = data.ForceSendReliably,
+                SentFromTick = data.FromTick,
+                SentToTick = sendTick,
                 CompressionContext = ctx
             };
 

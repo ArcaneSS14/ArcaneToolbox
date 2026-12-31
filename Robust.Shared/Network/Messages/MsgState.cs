@@ -5,6 +5,7 @@ using Lidgren.Network;
 using Robust.Shared.GameObjects;
 using Robust.Shared.GameStates;
 using Robust.Shared.Serialization;
+using Robust.Shared.Timing;
 using Robust.Shared.Utility;
 
 #nullable disable
@@ -29,6 +30,10 @@ namespace Robust.Shared.Network.Messages
         internal bool HasWritten;
 
         internal bool ForceSendReliably;
+
+        // Local send diagnostics only; not part of the message's wire format.
+        internal GameTick SentFromTick { get; init; }
+        internal GameTick SentToTick { get; init; }
 
         public override int EstimateBufferSize()
         {

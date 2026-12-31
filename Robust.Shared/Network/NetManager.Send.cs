@@ -3,6 +3,7 @@ using System.Threading;
 using System.Threading.Channels;
 using System.Threading.Tasks;
 using Lidgren.Network;
+using Robust.Shared.Network.Messages;
 
 namespace Robust.Shared.Network;
 
@@ -120,8 +121,16 @@ public sealed partial class NetManager
         if (result is not (NetSendResult.Sent or NetSendResult.Queued))
         {
             // Logging stack trace here won't be useful as it'll likely be thread pooled on production scenarios.
-            item.Owner._logger.Warning(
-                $"Failed to send message {item.RobustMessage} to {channel} via Lidgren: {result}");
+            if (item.RobustMessage is MsgState state)
+            {
+                item.Owner._logger.Warning(
+                    $"Failed to send message {state} to {channel} via Lidgren: {result}. State {state.SentFromTick}--{state.SentToTick}, {state.MsgSize} bytes before encryption, {item.Method}.");
+            }
+            else
+            {
+                item.Owner._logger.Warning(
+                    $"Failed to send message {item.RobustMessage} to {channel} via Lidgren: {result}");
+            }
         }
     }
 

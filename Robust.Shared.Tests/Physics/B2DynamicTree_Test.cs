@@ -33,6 +33,14 @@ namespace Robust.Shared.Tests.Physics
         };
 
         [Test]
+        public void InvalidIndicesThrow()
+        {
+            var tree = new B2DynamicTree<int>();
+            Assert.Throws<IndexOutOfRangeException>(() =>
+                tree.PartitionMid(new DynamicTree.Proxy[64], new Vector2[4], 64));
+        }
+
+        [Test]
         public void ClearReleasesOnlyAllocatedLeaves()
         {
             var tree = new B2DynamicTree<string>(capacity: 4);
@@ -67,6 +75,44 @@ namespace Robust.Shared.Tests.Physics
             tree.Rebuild(true);
             tree.DestroyProxy(proxy);
             Assert.That(tree.NodeCount, Is.Zero);
+        }
+
+        [Test]
+        public void MovedLeavesKeepBoundsAndCategoryMasks()
+        {
+            var tree = new B2DynamicTree<int>();
+            var origin = Box2.UnitCentered;
+            var far = origin.Translated(new Vector2(12, 0));
+            tree.CreateProxy(origin, 1, 11);
+            var moved = tree.CreateProxy(far, 2, 22);
+            var removed = tree.CreateProxy(far, 4, 33);
+
+            var initialCapacity = tree.Capacity;
+            for (var i = 0; i < initialCapacity; i++)
+                tree.CreateProxy(far, 16, i);
+            Assert.That(tree.Capacity, Is.GreaterThan(initialCapacity));
+
+            tree.DestroyProxy(removed);
+            tree.CreateProxy(far, 8, 44);
+            tree.MoveProxy(moved, origin);
+
+            List<int> Query(Box2 box, uint mask)
+            {
+                var hits = new List<int>();
+                tree.Query(box, mask, (_, value) =>
+                {
+                    hits.Add(value);
+                    return true;
+                });
+                return hits;
+            }
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(Query(origin, 3), Is.EquivalentTo(new[] { 11, 22 }));
+                Assert.That(Query(far, 2 | 4), Is.Empty);
+                Assert.That(Query(far, 8), Is.EqualTo(new[] { 44 }));
+            });
         }
 
         [Test]
